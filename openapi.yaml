@@ -1,0 +1,137 @@
+openapi: "3.1.0"
+info:
+  title: Snowflake Runtime API
+  description: |
+    Runs parameterised SQL on Snowflake and inserts rows with bind variables. The operator binds the account and the token; the platform sends each call and the extension never holds it.
+    Statements are submitted asynchronously unless `async` is `false`; read the result with `statements.get`, one `partition` at a time. One call carries at most 512 KiB and lasts at most 30 seconds.
+    Every route needs the project role PROJECT_ADMIN. Errors have the form `{ "error": { "code", "message", "context" } }`.
+  version: "1.2.0"
+  contact: { name: Kilimanjaro, url: https://kilimanjaro.dev }
+
+servers:
+  - url: "https://{orgSlug}.{apiHost}/@{projectSlug}/extensions/snowflake-connector/v1"
+    description: Snowflake runtime API (project-scoped)
+    variables:
+      orgSlug: { default: "my-org" }
+      apiHost: { default: "api-host" }
+      projectSlug: { default: "my-project" }
+
+paths:
+
+  /execute:
+    post:
+      operationId: statements_execute
+      x-k9o-method: "statements.execute"
+      summary: Run a SQL statement
+      description: "Submits one statement. Values go as positional bind variables (`?`)."
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context, statement]
+              properties:
+                context: { type: object, description: "`{ warehouse, database, schema, role }`" }
+                statement: { type: string, description: "SQL text" }
+                bindings: { type: array, description: "`{ type, value }` in order" }
+                async: { type: boolean, description: "Default true" }
+                timeout_seconds: { type: integer, description: "Statement timeout" }
+      responses:
+        "200":
+          description: "Fields: completed, query_id, code, sql_state, num_rows, columns, rows, partition_count"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /rows:
+    post:
+      operationId: rows_insert
+      x-k9o-method: "rows.insert"
+      summary: Insert rows
+      description: "Inserts a batch with one parameterised INSERT."
+      security: [{ operatorToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context, table, columns, rows]
+              properties:
+                context: { type: object, description: "`{ warehouse, database, schema, role }`" }
+                table: { type: string, description: "Table identifier" }
+                columns: { type: array, description: "Column identifiers" }
+                rows: { type: array, description: "Objects keyed by column" }
+      responses:
+        "200":
+          description: "Fields: submitted, completed, query_id"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /statements/{query_id}:
+    get:
+      operationId: statements_get
+      x-k9o-method: "statements.get"
+      summary: Read a statement
+      description: "Reads the state of a statement, or one partition of its result."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: query_id, in: path, required: true, schema: { type: string }, description: "query_id" }
+        - { name: partition, in: query, required: false, schema: { type: integer }, description: "Result partition" }
+      responses:
+        "200":
+          description: "Fields: completed, query_id, code, sql_state, num_rows, columns, rows, partition_count"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /statements/{query_id}/cancel:
+    post:
+      operationId: statements_cancel
+      x-k9o-method: "statements.cancel"
+      summary: Cancel a statement
+      description: "Asks Snowflake to cancel a running statement."
+      security: [{ operatorToken: [] }]
+      parameters:
+        - { name: query_id, in: path, required: true, schema: { type: string }, description: "query_id" }
+      responses:
+        "200":
+          description: "Fields: cancel_requested"
+          content: { application/json: { schema: { type: object, additionalProperties: true } } }
+        default:
+          description: Error
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+components:
+  securitySchemes:
+    operatorToken: { type: http, scheme: bearer }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - SNOWFLAKE_VALIDATION_ERROR
+                - K9O_ACCESS_DENIED
+                - SNOWFLAKE_NOT_FOUND
+                - K9O_STATE_CONFLICT
+                - SNOWFLAKE_TOO_LARGE
+                - K9O_RATE_LIMITED
+                - SNOWFLAKE_AUTH_FAILED
+                - SNOWFLAKE_API_ERROR
+                - K9O_UPSTREAM_UNAVAILABLE
+                - SNOWFLAKE_RATE_LIMITED
+            message: { type: string }
+            context: { type: object, additionalProperties: true }
